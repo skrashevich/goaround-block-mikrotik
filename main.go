@@ -173,6 +173,7 @@ func parseFlags(k *koanf.Koanf) (*Config, error) {
 	flag.BoolVar(&cfg.DoUpdate, "update", false, "Re-resolve existing records and update route records")
 	flag.BoolVar(&cfg.DryRun, "dry", false, "Simulate the actions without making any changes")
 	flag.BoolVar(&cfg.Version, "version", false, "Print the version of the application and exit")
+	flag.BoolVar(&cfg.Version, "v", false, "Print the version of the application and exit")
 
 	flag.Parse()
 

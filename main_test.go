@@ -174,6 +174,14 @@ func TestParseFlags(t *testing.T) {
 			ErrorString: "",
 		},
 		{
+			name: "Short version flag",
+			setupArgs: func() {
+				os.Args = []string{"cmd", "-v"}
+			},
+			expectError: false,
+			ErrorString: "",
+		},
+		{
 			name: "Empty username",
 			setupArgs: func() {
 				os.Args = []string{"cmd", "--address=127.0.0.1", "--username=", "--password=testpass", "--gateway=1.1.1.1", "--domain=google.com"}

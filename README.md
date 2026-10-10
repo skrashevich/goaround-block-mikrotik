@@ -50,6 +50,7 @@ The tool can be run from the command line with various flags to control its oper
 - `-list`: Enable listing of routes that match the specified domain and gateway.
 - `-update`: Update existing routes by re-resolving domain names.
 - `-dry`: Simulate actions without applying changes to RouterOS.
+- `-v`, `-version`: Print the current application version and exit.
 
 ### Examples
 
