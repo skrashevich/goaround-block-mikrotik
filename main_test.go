@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,27 +15,78 @@ import (
 	"github.com/zalando/go-keyring"
 )
 
-func TestResolveDomain(t *testing.T) {
-	// Define test cases
-	tests := []struct {
-		domain  string
-		wantErr bool
-	}{
-		{"localhost", false},                  // localhost always resolves
-		{"invalid-domain-name.likely", true}, // An invalid domain name should result in an error
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.domain, func(t *testing.T) {
-			got, err := resolveDomain(tt.domain)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("resolveDomain() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-			if !tt.wantErr && len(got) == 0 {
-				t.Errorf("Expected at least one IP address for %s, got none", tt.domain)
+func TestAddRouteRejectsInvalidDestination(t *testing.T) {
+	for _, address := range []string{"0.0.0.0", "::", "2001:db8::1", "224.0.0.1", "255.255.255.255", "127.0.0.1", "169.254.1.1", "invalid"} {
+		t.Run(address, func(t *testing.T) {
+			if err := addRoute(nil, net.ParseIP(address), "api.sprig.com", "wg-awg-proxy-1", true); err == nil {
+				t.Fatalf("accepted invalid route destination %s", address)
 			}
 		})
+	}
+}
+
+func TestResolveDomain(t *testing.T) {
+	tests := []struct {
+		name      string
+		system    []net.IP
+		public    []net.IP
+		publicErr error
+		want      []string
+	}{
+		{name: "blocked system with valid public DNS", system: []net.IP{net.IPv4zero, net.IPv6zero}, public: []net.IP{net.ParseIP("50.19.89.137"), net.ParseIP("3.228.185.195")}, want: []string{"50.19.89.137", "3.228.185.195"}},
+		{name: "all blocked", system: []net.IP{net.IPv4zero}, public: []net.IP{net.IPv4zero, net.IPv6zero}},
+		{name: "blocked system and public timeout", system: []net.IP{net.IPv4zero}, publicErr: context.DeadlineExceeded},
+		{name: "empty answers"},
+		{name: "IPv6 only", public: []net.IP{net.ParseIP("2001:db8::1")}},
+		{name: "deduplicate and filter mixed answers", system: []net.IP{net.ParseIP("50.19.89.137")}, public: []net.IP{net.IPv4zero, net.ParseIP("50.19.89.137"), nil, net.ParseIP("127.0.0.1")}, want: []string{"50.19.89.137"}},
+		{name: "private domain", system: []net.IP{net.ParseIP("192.168.20.12")}, publicErr: errors.New("NXDOMAIN"), want: []string{"192.168.20.12"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ips, err := resolveDomainUsing("api.sprig.com", func(_ context.Context, server, domain string) ([]net.IP, error) {
+				if domain != "api.sprig.com" {
+					t.Errorf("unexpected domain %s", domain)
+				}
+				if server == "system" {
+					return tt.system, nil
+				}
+				return tt.public, tt.publicErr
+			})
+			if len(tt.want) == 0 {
+				if err == nil {
+					t.Fatal("expected resolution error for unusable DNS answers")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, ip := range ips {
+				got = append(got, ip.String())
+			}
+			assert.ElementsMatch(t, tt.want, got)
+		})
+	}
+}
+
+func TestUpdateRoutesRejectsInvalidReplacementBeforeRouterAccess(t *testing.T) {
+	for _, ips := range [][]net.IP{nil, {}, {net.IPv4zero}, {net.IPv6zero}, {net.ParseIP("50.19.89.137"), net.IPv4zero}} {
+		// A nil client ensures validation happens before any RouterOS operation.
+		if err := updateRoutes(nil, "api.sprig.com", ips, "wg-awg-proxy-1", false); err == nil {
+			t.Errorf("accepted invalid replacement %v", ips)
+		}
+	}
+	if err := updateRoutes(nil, "api.sprig.com", []net.IP{net.ParseIP("50.19.89.137")}, "", false); err == nil {
+		t.Fatal("accepted empty gateway")
+	}
+}
+
+func TestAddRouteAcceptsIPv4(t *testing.T) {
+	for _, address := range []string{"50.19.89.137", "192.168.20.12"} {
+		if err := addRoute(nil, net.ParseIP(address), "api.sprig.com", "wg-awg-proxy-1", true); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

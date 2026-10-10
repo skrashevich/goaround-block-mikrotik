@@ -11,6 +11,7 @@ This tool allows for management of routing entries in MikroTik RouterOS based on
 - **List Routes**: List existing routes filtered by a specified gateway and domain (as a comment).
 - **Update Routes**: Automatically re-resolve domain names and update routing entries accordingly.
 - **Add Routes**: Add new routes for resolved IP addresses with domain names as comments.
+- **DNS validation**: Combines IPv4 answers from the system and public resolvers, ignoring unspecified, loopback, link-local, multicast, and broadcast addresses. If no usable IPv4 addresses remain, the command fails without changing existing routes. IPv6 routes are not supported.
 - **Dry Run**: Simulate management actions without making changes to the RouterOS configuration.
 
 ## Requirements
@@ -57,7 +58,6 @@ The tool can be run from the command line with various flags to control its oper
 $ ./goaround-block-mikrotik -address 192.168.88.1 -username admin -password yourpassword -gateway l2tp-out1 -domain instagram.com
 
 /ip/route/add =dst-address=31.13.72.174/32 =gateway=l2tp-out1 =comment=instagram.com
-/ip/route/add =dst-address=2a03:2880:f20a:e5:face:b00c:0:4420/32 =gateway=l2tp-out1 =comment=instagram.com
 
 Routes updated successfully.
 ```

@@ -281,6 +281,24 @@ var dnsResolvers = []string{
 }
 
 func resolveDomain(domain string) ([]net.IP, error) {
+	return resolveDomainUsing(domain, lookupIPv4)
+}
+
+func lookupIPv4(ctx context.Context, server, domain string) ([]net.IP, error) {
+	resolver := net.DefaultResolver
+	if server != "system" {
+		resolver = &net.Resolver{
+			PreferGo: true,
+			Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				d := net.Dialer{Timeout: 3 * time.Second}
+				return d.DialContext(ctx, network, server)
+			},
+		}
+	}
+	return resolver.LookupIP(ctx, "ip4", domain)
+}
+
+func resolveDomainUsing(domain string, lookup func(context.Context, string, string) ([]net.IP, error)) ([]net.IP, error) {
 	type result struct {
 		ips []net.IP
 		src string
@@ -297,7 +315,7 @@ func resolveDomain(domain string) ([]net.IP, error) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		ips, err := net.DefaultResolver.LookupIP(ctx, "ip", domain)
+		ips, err := lookup(ctx, "system", domain)
 		ch <- result{ips: ips, src: "system", err: err}
 	}()
 
@@ -306,14 +324,7 @@ func resolveDomain(domain string) ([]net.IP, error) {
 		wg.Add(1)
 		go func(srv string) {
 			defer wg.Done()
-			resolver := &net.Resolver{
-				PreferGo: true,
-				Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-					d := net.Dialer{Timeout: 3 * time.Second}
-					return d.DialContext(ctx, "udp", srv)
-				},
-			}
-			ips, err := resolver.LookupIP(ctx, "ip", domain)
+			ips, err := lookup(ctx, srv, domain)
 			ch <- result{ips: ips, src: srv, err: err}
 		}(server)
 	}
@@ -334,6 +345,10 @@ func resolveDomain(domain string) ([]net.IP, error) {
 		}
 		successCount++
 		for _, ip := range r.ips {
+			if !validRouteIP(ip) {
+				slog.Warn("Ignoring unusable DNS address", "domain", domain, "resolver", r.src, "ip", ip)
+				continue
+			}
 			key := ip.String()
 			if _, ok := seen[key]; !ok {
 				seen[key] = struct{}{}
@@ -343,7 +358,7 @@ func resolveDomain(domain string) ([]net.IP, error) {
 	}
 
 	if len(allIPs) == 0 {
-		return nil, fmt.Errorf("failed to resolve %s: no IPs from %d resolvers", domain, len(dnsResolvers)+1)
+		return nil, fmt.Errorf("failed to resolve %s: no usable IPv4 addresses from %d resolvers; existing routes unchanged", domain, len(dnsResolvers)+1)
 	}
 
 	slog.Info("Domain resolved",
@@ -357,6 +372,18 @@ func resolveDomain(domain string) ([]net.IP, error) {
 }
 
 func updateRoutes(c *routeros.Client, domain string, ips []net.IP, gateway string, dryRun bool) error {
+	// Validate the entire replacement before touching existing routes.
+	if len(ips) == 0 {
+		return fmt.Errorf("no IPv4 addresses for %s; existing routes unchanged", domain)
+	}
+	if gateway == "" {
+		return fmt.Errorf("gateway is required")
+	}
+	for _, ip := range ips {
+		if !validRouteIP(ip) {
+			return fmt.Errorf("unusable IPv4 route destination %s; existing routes unchanged", ip)
+		}
+	}
 	var errs []error
 	if err := removeExistingRoutes(c, domain, dryRun); err != nil {
 		errs = append(errs, fmt.Errorf("removing existing routes: %w", err))
@@ -411,9 +438,14 @@ func sanitizeDomain(domain string) string {
 	return safeDomain
 }
 
+func validRouteIP(ip net.IP) bool {
+	// Private IPv4 addresses remain valid for internal domains.
+	return ip.To4() != nil && ip.IsGlobalUnicast()
+}
+
 func addRoute(c *routeros.Client, ip net.IP, domain string, gateway string, dryRun bool) error {
-	if ip == nil {
-		return fmt.Errorf("invalid IP address")
+	if !validRouteIP(ip) {
+		return fmt.Errorf("unusable IPv4 route destination %s", ip)
 	}
 	if gateway == "" {
 		return fmt.Errorf("gateway is required")
@@ -422,14 +454,9 @@ func addRoute(c *routeros.Client, ip net.IP, domain string, gateway string, dryR
 	// Sanitize the domain to prevent command injection.
 	safeDomain := sanitizeDomain(domain)
 
-	prefix := "/32"
-	if ip.To4() == nil {
-		prefix = "/128"
-	}
-
 	args := []string{
 		"/ip/route/add",
-		"=dst-address=" + ip.String() + prefix,
+		"=dst-address=" + ip.String() + "/32",
 		"=gateway=" + gateway,
 		"=comment=" + safeDomain,
 	}
@@ -455,7 +482,12 @@ func exitWithError(msg string) {
 	os.Exit(1)
 }
 
-var hostnameRegex = regexp.MustCompile(`^(?i)[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+// Matches domain names used as route comments, including:
+// - standard hostnames (example.com)
+// - underscores (my_service.example.com)
+// - trailing dot FQDN form (example.com.)
+// - punycode IDN (xn--80aswg.xn--p1ai)
+var hostnameRegex = regexp.MustCompile(`^(?i)[a-z0-9_]([-a-z0-9_]*[a-z0-9])?(\.[a-z0-9_]([-a-z0-9_]*[a-z0-9])?)*\.?$`)
 
 func listRoutesWithCommentAndGateway(c *routeros.Client, gateway string, update bool, dryRun bool) ([]RouteInfo, error) {
 	routes, err := fetchRoutes(c)
