@@ -208,69 +208,67 @@ func TestSaveAndGetCreds(t *testing.T) {
 }
 
 func TestParseFlags(t *testing.T) {
-	keyring.Delete("127.0.0.1", "")
-	keyring.Delete("127.0.0.1", "testuser")
+	originalArgs, originalFlags := os.Args, flag.CommandLine
+	t.Cleanup(func() {
+		os.Args, flag.CommandLine = originalArgs, originalFlags
+	})
 
 	tests := []struct {
-		name        string
-		setupArgs   func()
-		expectError bool
-		ErrorString string
+		name          string
+		args          []string
+		savedPassword string
+		wantLookup    bool
+		wantPassword  string
+		wantError     string
 	}{
 		{
-			name: "Missing required flags",
-			setupArgs: func() {
-				os.Args = []string{"cmd", "--username=testuser"}
-			},
-			ErrorString: "Missing required parameters: domain, address, password, gateway\n",
-			expectError: true,
+			name:       "Missing required flags",
+			args:       []string{"--username=testuser"},
+			wantLookup: true,
+			wantError:  "Missing required parameters: domain, address, password, gateway\n",
 		},
 		{
-			name: "Valid credentials",
-			setupArgs: func() {
-				os.Args = []string{"cmd", "--address=127.0.0.1", "--username=testuser", "--password=testpass", "--gateway=1.1.1.1", "--domain=google.com"}
-			},
-			expectError: false,
-			ErrorString: "",
+			name:         "Valid credentials",
+			args:         []string{"--address=127.0.0.1", "--username=testuser", "--password=testpass", "--gateway=1.1.1.1", "--domain=google.com"},
+			wantPassword: "testpass",
+		},
+		{
+			name:          "Saved credentials",
+			args:          []string{"--address=127.0.0.1", "--username=testuser", "--gateway=1.1.1.1", "--domain=google.com"},
+			savedPassword: "savedpass",
+			wantLookup:    true,
+			wantPassword:  "savedpass",
 		},
 		{
 			name: "Short version flag",
-			setupArgs: func() {
-				os.Args = []string{"cmd", "-v"}
-			},
-			expectError: false,
-			ErrorString: "",
+			args: []string{"-v"},
 		},
 		{
-			name: "Empty username",
-			setupArgs: func() {
-				os.Args = []string{"cmd", "--address=127.0.0.1", "--username=", "--password=testpass", "--gateway=1.1.1.1", "--domain=google.com"}
-			},
-			ErrorString: "Missing required parameters: username\n",
-			expectError: true,
+			name:      "Empty username",
+			args:      []string{"--address=127.0.0.1", "--username=", "--password=testpass", "--gateway=1.1.1.1", "--domain=google.com"},
+			wantError: "Missing required parameters: username\n",
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-
-			// Reset flag.CommandLine between tests to avoid flag redefinition errors.
 			flag.CommandLine = flag.NewFlagSet("", flag.PanicOnError)
+			os.Args = append([]string{"cmd"}, tc.args...)
 
-			tc.setupArgs()
-
-			k := koanf.New(".")
-			_, err := parseFlags(k)
-
-			if tc.expectError {
-				assert.Error(t, err)
-				assert.EqualError(t, err, tc.ErrorString)
-			} else {
-				assert.NoError(t, err)
+			lookupCalled := false
+			cfg, err := parseFlags(koanf.New("."), func(_, _ string) (string, error) {
+				lookupCalled = true
+				return tc.savedPassword, nil
+			})
+			assert.Equal(t, tc.wantLookup, lookupCalled, "credential lookup")
+			if tc.wantError != "" {
+				assert.EqualError(t, err, tc.wantError)
+				return
 			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantPassword, cfg.Password)
 		})
 	}
-
 }
 
 func TestGetConfigFile(t *testing.T) {

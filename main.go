@@ -99,7 +99,7 @@ func getCreds(service, user string) (string, error) {
 func main() {
 	k := koanf.New(".")
 	initConfig(k)
-	cfg, err := parseFlags(k)
+	cfg, err := parseFlags(k, getCreds)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
@@ -181,7 +181,7 @@ func saveConfigFile(k *koanf.Koanf, configFile string) error {
 	return os.Rename(temp.Name(), configFile)
 }
 
-func parseFlags(k *koanf.Koanf) (*Config, error) {
+func parseFlags(k *koanf.Koanf, lookupCreds func(service, user string) (string, error)) (*Config, error) {
 	cfg := &Config{}
 
 	flag.StringVar(&cfg.Domain, "domain", "", "Domain name to resolve and route")
@@ -213,7 +213,7 @@ func parseFlags(k *koanf.Koanf) (*Config, error) {
 	}
 
 	if cfg.Password == "" {
-		savedpass, err := getCreds(cfg.Address, cfg.Username)
+		savedpass, err := lookupCreds(cfg.Address, cfg.Username)
 		if err != nil {
 			return cfg, fmt.Errorf("error loading credentials from keychain: %v", err)
 		}
