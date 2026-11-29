@@ -4,14 +4,17 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	koanf "github.com/knadh/koanf/v2"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/zalando/go-keyring"
 )
 
@@ -80,6 +83,63 @@ func TestUpdateRoutesRejectsInvalidReplacementBeforeRouterAccess(t *testing.T) {
 	if err := updateRoutes(nil, "api.sprig.com", []net.IP{net.ParseIP("50.19.89.137")}, "", false); err == nil {
 		t.Fatal("accepted empty gateway")
 	}
+}
+
+func TestUpdateRoutesWithNoExistingRoutes(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	// All words in this exchange fit in RouterOS's one-byte length encoding.
+	sentence := func(words ...string) string {
+		var wire strings.Builder
+		for _, word := range words {
+			wire.WriteByte(byte(len(word)))
+			wire.WriteString(word)
+		}
+		wire.WriteByte(0)
+		return wire.String()
+	}
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		conn, err := listener.Accept()
+		if !assert.NoError(t, err) {
+			return
+		}
+		defer conn.Close()
+		if !assert.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second))) {
+			return
+		}
+		for _, exchange := range []struct{ request, reply string }{
+			{sentence("/login", "=name=test", "=password=test"), sentence("!done")},
+			{sentence("/ip/route/print", "?comment=example.com"), sentence("!empty") + sentence("!done")},
+			{sentence("/ip/route/add", "=dst-address=192.0.2.1/32", "=gateway=wg-test", "=comment=example.com"), sentence("!done", "=ret=*1")},
+			{sentence("/ip/route/print"), sentence("!re", "=.id=*1", "=dst-address=192.0.2.1/32", "=gateway=wg-test", "=comment=example.com") + sentence("!done")},
+		} {
+			request := make([]byte, len(exchange.request))
+			if _, err := io.ReadFull(conn, request); !assert.NoError(t, err) {
+				return
+			}
+			if !assert.Equal(t, exchange.request, string(request)) {
+				return
+			}
+			if _, err := io.WriteString(conn, exchange.reply); !assert.NoError(t, err) {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		listener.Close()
+		<-serverDone
+	})
+
+	client, err := connectToRouter(listener.Addr().String(), "test", "test")
+	require.NoError(t, err)
+	t.Cleanup(func() { client.Close() })
+	require.NoError(t, updateRoutes(client, "example.com", []net.IP{net.ParseIP("192.0.2.1")}, "wg-test", false))
+	routes, err := fetchRoutes(client)
+	require.NoError(t, err)
+	assert.Equal(t, []RouteInfo{{RouteID: "*1", DstAddress: "192.0.2.1/32", Gateway: "wg-test", Comment: "example.com"}}, routes)
 }
 
 func TestAddRouteAcceptsIPv4(t *testing.T) {

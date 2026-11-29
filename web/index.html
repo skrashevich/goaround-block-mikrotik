@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Маршруты MikroTik</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <div><strong>MikroTik</strong><span>Панель маршрутов</span></div>
+    </div>
+    <nav aria-label="Разделы">
+      <button type="button" data-page="routes" aria-controls="routes-page" aria-pressed="true">
+        <span class="nav-icon" aria-hidden="true">⇄</span>Маршруты
+      </button>
+      <button type="button" data-page="settings" aria-controls="settings-page" aria-pressed="false">
+        <span class="nav-icon" aria-hidden="true">⚙</span>Настройки
+      </button>
+    </nav>
+    <div class="connection" id="connection" data-state="idle" role="status">
+      <span class="connection-dot" aria-hidden="true"></span>
+      <div><strong id="connection-label">Подключение</strong><code id="connection-address"></code></div>
+    </div>
+  </aside>
+
+  <main>
+    <noscript><p class="notice" data-state="error">Включите JavaScript, чтобы управлять маршрутами.</p></noscript>
+    <section id="routes-page" aria-labelledby="routes-title">
+      <header class="page-header">
+        <div><h1 id="routes-title">Маршруты</h1><p>Управляйте IPv4-маршрутами доменов на MikroTik.</p></div>
+        <div class="gateway"><span>Шлюз</span><code id="current-gateway">—</code></div>
+      </header>
+      <p id="route-feedback" class="notice" role="status" hidden></p>
+      <div class="workspace">
+        <section class="panel route-panel" aria-labelledby="route-list-title">
+          <header class="panel-header">
+            <div><h2 id="route-list-title" tabindex="-1">Таблица маршрутов</h2><p id="route-count">Загрузка…</p></div>
+            <button type="button" id="reload-routes" class="button subtle">
+              <span class="reload-icon" aria-hidden="true">↻</span>Обновить список
+            </button>
+          </header>
+          <div class="table-tools">
+            <label class="search"><span class="visually-hidden">Поиск по домену или IP</span>
+              <span class="search-icon" aria-hidden="true"></span>
+              <input type="search" id="route-search" placeholder="Поиск по домену или IP" autocomplete="off">
+            </label>
+            <label class="page-size">Доменов на странице
+              <select id="page-size">
+                <option value="25" selected>25</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+              </select>
+            </label>
+          </div>
+          <div class="route-loading" id="route-loading" role="status">
+            <div><strong>Загружаем маршруты</strong><p>Читаем таблицу MikroTik.</p></div>
+            <progress aria-label="Загрузка таблицы маршрутов"></progress>
+          </div>
+          <div class="table-scroll" id="route-table" hidden>
+            <table>
+              <thead><tr><th scope="col">Домен</th><th scope="col">Назначение</th><th scope="col">Действия</th></tr></thead>
+              <tbody id="route-rows"></tbody>
+            </table>
+          </div>
+          <nav class="pagination" id="pagination" aria-label="Страницы маршрутов" hidden>
+            <span id="page-range" aria-live="polite"></span>
+            <div class="page-buttons">
+              <button class="button subtle page-arrow" type="button" id="prev-page" aria-label="Предыдущая страница">‹</button>
+              <div id="page-numbers" class="page-buttons"></div>
+              <button class="button subtle page-arrow" type="button" id="next-page" aria-label="Следующая страница">›</button>
+            </div>
+          </nav>
+          <div class="empty" id="route-empty" role="status" hidden>
+            <strong id="empty-title"></strong>
+            <p id="empty-detail"></p>
+            <button class="button subtle" id="open-settings" type="button" hidden>Открыть настройки</button>
+          </div>
+        </section>
+
+        <section class="panel compose" aria-labelledby="compose-title">
+          <h2 id="compose-title">Маршруты домена</h2>
+          <form id="domain-form">
+            <label class="field">Домен
+              <input name="domain" id="domain-input" placeholder="opencode.ai" maxlength="254" spellcheck="false" autocapitalize="none" autocomplete="off" required>
+            </label>
+            <button class="button secondary" id="preview-dns" type="submit" disabled>Проверить DNS</button>
+          </form>
+          <p id="dns-feedback" class="field-feedback" role="status" hidden></p>
+          <div class="preview" id="dns-preview" hidden>
+            <h3>IPv4-адреса из DNS</h3>
+            <ul id="preview-ips" class="ip-list"></ul>
+            <p>Новые адреса будут добавлены, а устаревшие маршруты домена удалены.</p>
+            <button class="button primary" type="button" id="apply-routes">Применить маршруты</button>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <section id="settings-page" aria-labelledby="settings-title" hidden>
+      <header class="page-header">
+        <div><h1 id="settings-title">Настройки</h1><p>Подключение к MikroTik и шлюз для доменных маршрутов.</p></div>
+      </header>
+      <section class="panel settings" aria-labelledby="router-settings-title">
+        <h2 id="router-settings-title">Подключение RouterOS</h2>
+        <form id="settings-form" method="post" action="/api/settings">
+          <div class="form-grid">
+            <label class="field">Адрес MikroTik
+              <input name="address" id="settings-address" placeholder="192.168.88.1:8728" spellcheck="false" autocapitalize="none" autocomplete="off" required>
+            </label>
+            <label class="field">Пользователь
+              <input name="username" id="settings-username" spellcheck="false" autocapitalize="none" autocomplete="username" required>
+            </label>
+            <div class="field">
+              <label for="settings-gateway">Шлюз</label>
+              <select id="settings-gateway" name="gateway" aria-describedby="gateway-hint" required>
+                <option value="">Выберите шлюз</option>
+              </select>
+              <span class="field-hint" id="gateway-hint">Проверьте подключение, чтобы загрузить интерфейсы MikroTik.</span>
+              <label class="field manual-gateway" id="manual-gateway" hidden>Адрес или имя шлюза
+                <input id="manual-gateway-value" placeholder="192.168.88.1" spellcheck="false" autocapitalize="none" autocomplete="off">
+              </label>
+            </div>
+            <label class="field">Пароль
+              <input name="password" id="settings-password" type="password" autocomplete="current-password" aria-describedby="password-hint">
+              <span class="field-hint" id="password-hint">Пустое поле использует пароль из системной связки ключей.</span>
+            </label>
+          </div>
+          <div class="form-actions">
+            <button class="button primary" type="submit" id="save-settings" disabled>Сохранить</button>
+            <button class="button subtle" type="button" id="check-settings" disabled>Проверить подключение</button>
+          </div>
+          <p class="field-feedback" id="settings-feedback" role="status" hidden></p>
+        </form>
+      </section>
+    </section>
+  </main>
+
+  <dialog id="remove-dialog" aria-labelledby="remove-title" aria-describedby="remove-detail">
+    <form method="dialog">
+      <h2 id="remove-title">Удалить маршруты?</h2>
+      <p id="remove-detail"></p>
+      <div class="form-actions">
+        <button class="button subtle" value="cancel" autofocus>Отмена</button>
+        <button class="button danger" value="remove">Удалить</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

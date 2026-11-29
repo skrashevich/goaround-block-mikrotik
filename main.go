@@ -14,10 +14,10 @@ import (
 	"sync"
 	"time"
 
+	routeros "github.com/go-routeros/routeros/v3"
 	"github.com/knadh/koanf/parsers/yaml"
 	kfile "github.com/knadh/koanf/providers/file"
 	koanf "github.com/knadh/koanf/v2"
-	routeros "github.com/swoga/go-routeros"
 	"github.com/zalando/go-keyring"
 )
 
@@ -35,6 +35,8 @@ type Config struct {
 	DoUpdate   bool
 	DryRun     bool
 	Version    bool
+	Web        bool
+	WebPort    uint
 }
 
 type RouteInfo struct {
@@ -106,6 +108,12 @@ func main() {
 		fmt.Println(Version)
 		os.Exit(0)
 	}
+	if cfg.Web {
+		if err := serveWeb(k, cfg); err != nil {
+			exitWithError(fmt.Sprintf("Failed to start web UI: %v", err))
+		}
+		return
+	}
 
 	c, err := connectToRouter(cfg.Address, cfg.Username, cfg.Password)
 	if err != nil {
@@ -148,17 +156,29 @@ func main() {
 }
 
 func saveConfig(k *koanf.Koanf) error {
+	configFile, err := getConfigFile()
+	if err != nil {
+		return err
+	}
+	return saveConfigFile(k, configFile)
+}
+
+func saveConfigFile(k *koanf.Koanf, configFile string) error {
 	confBytes, err := k.Marshal(yaml.Parser())
 	if err != nil {
 		return err
 	}
 
-	configFile, err := getConfigFile()
+	temp, err := os.CreateTemp(filepath.Dir(configFile), ".config-*.yaml")
 	if err != nil {
 		return err
 	}
-
-	return os.WriteFile(configFile, confBytes, 0600)
+	defer os.Remove(temp.Name())
+	_, writeErr := temp.Write(confBytes)
+	if err := errors.Join(writeErr, temp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(temp.Name(), configFile)
 }
 
 func parseFlags(k *koanf.Koanf) (*Config, error) {
@@ -174,10 +194,21 @@ func parseFlags(k *koanf.Koanf) (*Config, error) {
 	flag.BoolVar(&cfg.DryRun, "dry", false, "Simulate the actions without making any changes")
 	flag.BoolVar(&cfg.Version, "version", false, "Print the version of the application and exit")
 	flag.BoolVar(&cfg.Version, "v", false, "Print the version of the application and exit")
+	flag.BoolVar(&cfg.Web, "web", false, "Start the local web interface")
+	flag.UintVar(&cfg.WebPort, "web-port", 8765, "Port for the local web interface (0 selects a free port)")
 
 	flag.Parse()
 
 	if cfg.Version {
+		return cfg, nil
+	}
+	if cfg.Web {
+		if cfg.Domain != "" || cfg.ListRoutes || cfg.DoUpdate || cfg.DryRun {
+			return nil, errors.New("-web cannot be combined with -domain, -list, -update or -dry")
+		}
+		if cfg.WebPort > 65535 {
+			return nil, errors.New("-web-port must be between 0 and 65535")
+		}
 		return cfg, nil
 	}
 
@@ -222,7 +253,10 @@ func parseFlags(k *koanf.Koanf) (*Config, error) {
 	return cfg, nil
 }
 
-const defaultRouterOSPort = "8728"
+const (
+	defaultRouterOSPort = "8728"
+	routerOSTimeout     = 10 * time.Second
+)
 
 func connectToRouter(address, username, password string) (*routeros.Client, error) {
 	host, port, err := net.SplitHostPort(address)
@@ -240,9 +274,39 @@ func connectToRouter(address, username, password string) (*routeros.Client, erro
 	}
 
 	address = net.JoinHostPort(host, port)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	return routeros.DialContext(ctx, address, username, password, 10*time.Second)
+	conn, err := net.DialTimeout("tcp", address, routerOSTimeout)
+	if err != nil {
+		return nil, err
+	}
+	client, err := routeros.NewClient(routerOSConn{conn})
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	if err := client.Login(username, password); err != nil {
+		client.Close()
+		return nil, err
+	}
+	return client, nil
+}
+
+// Keep a per-operation timeout for the RouterOS client's synchronous I/O.
+type routerOSConn struct {
+	net.Conn
+}
+
+func (c routerOSConn) Read(p []byte) (int, error) {
+	if err := c.SetReadDeadline(time.Now().Add(routerOSTimeout)); err != nil {
+		return 0, err
+	}
+	return c.Conn.Read(p)
+}
+
+func (c routerOSConn) Write(p []byte) (int, error) {
+	if err := c.SetWriteDeadline(time.Now().Add(routerOSTimeout)); err != nil {
+		return 0, err
+	}
+	return c.Conn.Write(p)
 }
 
 // Public DNS resolvers from different providers and regions.
@@ -411,15 +475,23 @@ func removeExistingRoutes(c *routeros.Client, domain string, dryRun bool) error 
 		if dryRun {
 			slog.Info("Dry run: remove route", "cmd", cmd, "args", args)
 		} else {
-			if _, err = c.Run(cmd, args); err != nil {
+			if err := removeRoute(c, re.Map[".id"]); err != nil {
 				slog.Error("Failed to remove route", "error", err)
 				errs = append(errs, fmt.Errorf("removing route %s: %w", re.Map[".id"], err))
-			} else {
-				slog.Info("Remove route", "cmd", cmd, "args", args)
 			}
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func removeRoute(c *routeros.Client, id string) error {
+	const cmd = "/ip/route/remove"
+	arg := "=numbers=" + id
+	if _, err := c.Run(cmd, arg); err != nil {
+		return err
+	}
+	slog.Info("Remove route", "cmd", cmd, "args", arg)
+	return nil
 }
 
 func sanitizeDomain(domain string) string {
@@ -467,15 +539,15 @@ func addRoute(c *routeros.Client, ip net.IP, domain string, gateway string, dryR
 		// It's valid, add the check-gateway line
 		args = append(args, "=check-gateway=arp")
 	}
-	var err error
 	if dryRun {
 		slog.Info("Dry run: add route", "args", args)
-	} else {
-		_, err = c.RunArgs(args)
-		slog.Info("Add route", "args", strings.Join(args, " "))
+		return nil
 	}
-
-	return err
+	if _, err := c.RunArgs(args); err != nil {
+		return err
+	}
+	slog.Info("Add route", "args", strings.Join(args, " "))
+	return nil
 }
 
 func exitWithError(msg string) {

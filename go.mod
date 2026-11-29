@@ -3,11 +3,11 @@ module github.com/skrashevich/goaround-block-mikrotik
 go 1.22
 
 require (
+	github.com/go-routeros/routeros/v3 v3.0.1
 	github.com/knadh/koanf/parsers/yaml v0.1.0
 	github.com/knadh/koanf/providers/file v0.1.0
 	github.com/knadh/koanf/v2 v2.1.1
 	github.com/stretchr/testify v1.9.0
-	github.com/swoga/go-routeros v1.1.0
 	github.com/zalando/go-keyring v0.2.4
 )
 

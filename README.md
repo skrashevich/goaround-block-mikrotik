@@ -13,11 +13,12 @@ This tool allows for management of routing entries in MikroTik RouterOS based on
 - **Add Routes**: Add new routes for resolved IP addresses with domain names as comments.
 - **DNS validation**: Combines IPv4 answers from the system and public resolvers, ignoring unspecified, loopback, link-local, multicast, and broadcast addresses. If no usable IPv4 addresses remain, the command fails without changing existing routes. IPv6 routes are not supported.
 - **Dry Run**: Simulate management actions without making changes to the RouterOS configuration.
+- **Web UI**. Search routes, preview DNS results, apply route changes, remove individual routes or domains, and manage connection settings.
 
 ## Requirements
 
 - Go programming environment
-- RouterOS API library for Go (`github.com/swoga/go-routeros`)
+- RouterOS API library for Go (`github.com/go-routeros/routeros/v3`)
 
 ## Installation
 
@@ -40,6 +41,16 @@ The tool can be run from the command line with various flags to control its oper
 ./goaround-block-mikrotik -address <RouterOS IP>:<port> -username <username> -password <password> [options]
 ```
 
+### Local web UI
+
+```sh
+goaround-block-mikrotik -web
+```
+
+Open [http://127.0.0.1:8765/](http://127.0.0.1:8765/) on the machine running the utility. Set another port with `-web-port`, or use `-web-port 0` to select a free port and print its URL.
+
+The web UI uses the CLI's saved connection settings and system keyring. Open **Настройки** to set the MikroTik address, API user, and password. The connection check loads the router's interfaces into the gateway dropdown. Choose the manual entry option for an IP next hop. The route table shows static IPv4 `/32` entries in the main routing table with a domain as their comment and the configured gateway. Search covers the whole table, and each page can show 25, 50, or 100 domains. DNS preview shows the addresses before applying changes to a domain.
+
 ### Command Line Options
 
 - `-domain <domain>`: Specify the domain to resolve and manage routes for.
@@ -50,6 +61,8 @@ The tool can be run from the command line with various flags to control its oper
 - `-list`: Enable listing of routes that match the specified domain and gateway.
 - `-update`: Update existing routes by re-resolving domain names.
 - `-dry`: Simulate actions without applying changes to RouterOS.
+- `-web` starts the local web UI.
+- `-web-port <port>` sets the local web UI port (default `8765`).
 - `-v`, `-version`: Print the current application version and exit.
 
 ### Examples
